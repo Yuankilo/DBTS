@@ -15,7 +15,7 @@ DBTS is a conditional denoising diffusion framework designed for network-wide ur
 ## Repository Structure
 
 ```text
-DBTS_diffusion_based_tem_spa/
+DBTS/
 ├── README.md
 ├── requirements.txt
 ├── configs/
