@@ -44,25 +44,11 @@ def prepare(c):
     if isinstance(interval, bool) or interval not in (30, 60):
         raise ValueError("Supported interval_minutes are 30 and 60.")
 
-    if dc["kind"] == "synthetic":
-        rng = np.random.default_rng(dc.get("seed", 9001))
-        n = dc.get("nodes", 8)
-        length = dc.get("length", 360)
-        times = pd.date_range("2022-01-01", periods=length, freq=f"{interval}min")
-        values = (
-            20.0
-            + 8.0 * np.sin(np.arange(length)[:, None] * 2.0 * np.pi / (1440 // interval) + np.arange(n)[None] * 0.3)
-            + rng.normal(size=(length, n))
-        ).astype(np.float32)
-        stations = [f"s{i}" for i in range(n)]
-        adj = (np.eye(n, k=1) + np.eye(n, k=-1)).astype(np.float32)
-        metadata = {"kind": "synthetic", "seed": dc.get("seed", 9001)}
-    else:
-        fp = (ROOT / dc["flow"]).resolve()
-        gp = (ROOT / dc["adjacency"]).resolve()
-        times, stations, values, quality = read_flow(fp, dc.get("trailing_partial", "error"), interval_minutes=interval)
-        adj = align_graph(gp, stations)
-        metadata = {"kind": "real", "flow": str(dc["flow"]), "adjacency": str(dc["adjacency"]), **quality}
+    fp = (ROOT / dc["flow"]).resolve()
+    gp = (ROOT / dc["adjacency"]).resolve()
+    times, stations, values, quality = read_flow(fp, dc.get("trailing_partial", "error"), interval_minutes=interval)
+    adj = align_graph(gp, stations)
+    metadata = {"kind": "real", "flow": str(dc["flow"]), "adjacency": str(dc["adjacency"]), **quality}
 
     metadata["interval_minutes"] = interval
     if "observed_station_list" in dc:

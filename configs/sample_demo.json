@@ -1,0 +1,124 @@
+{
+  "seed": 2026,
+  "device": "cpu",
+  "history": 48,
+  "horizon": 24,
+  "stride": 24,
+  "data": {
+    "kind": "real",
+    "flow": "sample_data/flow.csv",
+    "adjacency": "sample_data/adjacency.csv",
+    "train_end": "2022-10-09",
+    "val_end": "2022-10-11",
+    "scaling": "zero_one",
+    "train_stride": 1,
+    "static_blocks": {
+      "poi": {
+        "path": "sample_data/static.csv",
+        "columns": [
+          "poi_count"
+        ],
+        "availability": "fixed"
+      },
+      "bus": {
+        "path": "sample_data/static.csv",
+        "columns": [
+          "bus_count"
+        ],
+        "availability": "fixed"
+      }
+    },
+    "fixed_periodic_blocks": {
+      "timetable": {
+        "path": "sample_data/timetable_period.csv",
+        "columns": [
+          "service_frequency"
+        ],
+        "anchor_minutes": 120
+      }
+    },
+    "daily_observation_blocks": {
+      "weather": {
+        "path": "sample_data/weather_daily.csv",
+        "columns": [
+          "temp",
+          "humidity",
+          "windspeed",
+          "precip"
+        ],
+        "delay_hours": 24
+      }
+    }
+  },
+  "model": {
+    "name": "dbts",
+    "width": 64,
+    "heads": 4,
+    "enc_layers": 2,
+    "dec_layers": 2,
+    "gcn": true,
+    "tdb": true,
+    "rb": true,
+    "placement": "both",
+    "self_loops": false,
+    "dcl": true,
+    "mask_ratio": 0.2,
+    "temperature": 0.2,
+    "decoder_fusion": "paper_add"
+  },
+  "diffusion": {
+    "steps": 1000,
+    "lambda_time": 1.0,
+    "lambda_fft": 1.5,
+    "lambda_dcl": 0.1,
+    "weight_mode": "paper",
+    "lambda_s": 1.0,
+    "objective": "paper_l2",
+    "scenario_loss_weight": 0.1,
+    "scenario_width": 32
+  },
+  "training": {
+    "steps": 100,
+    "batch_size": 3,
+    "checkpoint_every": 50,
+    "exclude_overlapping_dcl": true,
+    "gradient_accumulation": 1,
+    "optimizer": {
+      "lr": 0.001,
+      "ema_decay": 0.9,
+      "ema_mode": "ema_pytorch",
+      "ema_update_every": 2,
+      "scheduler": {
+        "factor": 0.5,
+        "patience": 500,
+        "min_lr": 0.0001,
+        "threshold": 0.1,
+        "threshold_mode": "rel",
+        "warmup_lr": 0.001,
+        "warmup": 10,
+        "verbose": false
+      }
+    }
+  },
+  "evaluation": {
+    "sample_seeds": [
+      1001,
+      1002
+    ],
+    "max_origins": null,
+    "batch_size": 4,
+    "splits": [
+      "val",
+      "test"
+    ],
+    "sampler": {
+      "method": "ddim",
+      "sampling_steps": 20,
+      "schedule": "endpoints",
+      "clip_x0": true,
+      "guidance_mode": "scenario",
+      "reference_strength": 0.005,
+      "score_strength": 0.002
+    }
+  }
+}
