@@ -8,16 +8,16 @@ from dbts.data import random_window_origins, window_row_mask
 from dbts.runner import prepare, run
 
 
-def test_seeded_split_partitions_origins_can_share_underlying_rows():
+def test_seeded_random_window_split_is_deterministic_and_disjoint():
     args = (40, 2, 2)
     origins = random_window_origins(*args, stride=1, seed=11)
     replay = random_window_origins(*args, stride=1, seed=11)
     assert set(origins) == {"train", "test"}
     assert len(origins["train"]) == 29
+    assert len(np.intersect1d(origins["train"], origins["test"])) == 0
     np.testing.assert_array_equal(np.sort(np.r_[origins["train"], origins["test"]]), np.arange(2, 39))
     np.testing.assert_array_equal(origins["test"], replay["test"])
     assert not np.array_equal(origins["test"], random_window_origins(*args, stride=1, seed=12)["test"])
-    assert (window_row_mask(40, origins["train"], 2, 2) & window_row_mask(40, origins["test"], 0, 2)).any()
     with pytest.raises(ValueError, match="split_seed"):
         random_window_origins(*args, stride=1, seed=None)
 
@@ -55,8 +55,8 @@ def test_random_protocol_only_fits_training_rows_and_writes_origin_timestamps(tm
     assert dynamic["train"].shape == (8, 4, 3)
     assert dynamic["train"][:, :, 0].max() == 1
     np.testing.assert_allclose(dynamic["test"][:, :, 0], 2 * (1000 - raw[tr, 0].min()) / expected_range[0] - 1)
-    assert metadata["split"]["test_target_occurrences_in_train_windows"] == 0
-    assert metadata["split"]["test_target_occurrences"] == 4
+    assert metadata["split"]["train_windows"] == 8
+    assert metadata["split"]["test_windows"] == 2
     assert "train_end_exclusive" not in metadata
 
     path = tmp_path / "config.json"

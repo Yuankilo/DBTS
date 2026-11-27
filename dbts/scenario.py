@@ -35,7 +35,7 @@ class ScenarioGuidance(nn.Module):
         return -0.5 * (squared + log(2 * pi)).sum(dim=(1, 2))
 
     def training_loss(self, flow, condition):
-        """Jointly fit reference regression and condition-consistency log-likelihood on training pairs."""
+        """Jointly fit reference regression and scenario-consistency log-likelihood on training pairs."""
         ref_loss = F.mse_loss(self.reference(condition), flow)
         nll = -self.log_probability(flow, condition).mean() / (condition.shape[1] * condition.shape[2])
         return ref_loss + nll

@@ -8,7 +8,7 @@ from .scenario import ScenarioGuidance
 
 
 class Diffusion(nn.Module):
-    """Predict clean flow, train with Eqs. (25)-(26), and sample with Eq. (6) guidance."""
+    """Conditional denoising diffusion wrapper implementing Eqs. (2)-(6) and (20)-(26)."""
 
     def __init__(
         self,
@@ -86,7 +86,7 @@ class Diffusion(nn.Module):
         return a.sqrt() * x + (1.0 - a).sqrt() * noise
 
     def loss(self, clean, dynamic=None, static=None, t=None, noise=None, origins=None):
-        """Evaluate the denoiser objective and any separate scenario fitting loss."""
+        """Joint training objective combining time-frequency reconstruction (Eq. 25), DCL (Eq. 26), and scenario guidance."""
         t = torch.randint(self.steps, (len(clean),), device=clean.device) if t is None else t
         noise = torch.randn_like(clean) if noise is None else noise
         pred = self.model(self.q(clean, t, noise), t, dynamic, static)
@@ -123,7 +123,7 @@ class Diffusion(nn.Module):
         return total, terms
 
     def guide_scenario(self, x, t, dynamic, static, reference, reference_strength, score_strength):
-        """Dual-term condition-consistency gradient update (Eq. 6)."""
+        """Two-term scenario-consistency gradient update (Eq. 6)."""
         with torch.enable_grad():
             z = x.detach().requires_grad_(True)
             prediction = self.model(z, t, dynamic, static)

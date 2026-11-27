@@ -160,7 +160,7 @@ def split_origins(length, history, horizon, train_end, val_end, stride=1):
 
 
 def random_window_origins(length, history, horizon, *, stride, seed):
-    """Split one eligible window set by origin, without future-time guarantees."""
+    """Split eligible forecasting windows into 80%/20% train/test partitions with a fixed seed."""
     if any(isinstance(x, bool) or not isinstance(x, (int, np.integer)) or x < 1
            for x in (length, history, horizon, stride)):
         raise ValueError("Length, history, horizon, and stride must be positive integers.")

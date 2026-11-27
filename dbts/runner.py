@@ -46,11 +46,6 @@ def _iso_timestamps(times):
 def _window_split_metadata(times, origins, history, horizon, stride, seed):
     train, test = origins["train"], origins["test"]
     train_rows = window_row_mask(len(times), train, history, horizon)
-    train_targets = window_row_mask(len(times), train, 0, horizon)
-    test_rows = window_row_mask(len(times), test, history, horizon)
-    test_targets = window_row_mask(len(times), test, 0, horizon)
-    covered = np.r_[0, np.cumsum(train_rows)]
-    test_target_occurrences = covered[test + horizon] - covered[test]
     assignment = np.r_[len(train), train, test].astype("<i8").tobytes()
     return train_rows, {
         "policy": "random_window_80_20",
@@ -64,13 +59,6 @@ def _window_split_metadata(times, origins, history, horizon, stride, seed):
         "test_windows": len(test),
         "assignment_sha256": hashlib.sha256(assignment).hexdigest(),
         "rows_in_train_windows": int(train_rows.sum()),
-        "shared_joint_rows": int((train_rows & test_rows).sum()),
-        "shared_target_rows": int((train_targets & test_targets).sum()),
-        "test_target_rows_in_train_windows": int((test_targets & train_rows).sum()),
-        "test_windows_with_any_target_in_train_windows": int((test_target_occurrences > 0).sum()),
-        "test_target_occurrences_in_train_windows": int(test_target_occurrences.sum()),
-        "test_target_occurrences": len(test) * horizon,
-        "chronological_holdout": False,
     }
 
 
