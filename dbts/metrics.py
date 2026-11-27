@@ -11,11 +11,13 @@ def point(y, p):
     e = p - y
     denom = np.sum(np.abs(y))
     sst = np.sum((y - y.mean()) ** 2)
+    wmape = float(np.sum(np.abs(e)) / denom) if denom > 0 else None
     return {
         "rmse": float(np.sqrt(np.mean(e**2))),
         "mae": float(np.mean(np.abs(e))),
         "r2": float(1.0 - np.sum(e**2) / sst) if sst > 0 else None,
-        "wmape": float(np.sum(np.abs(e)) / denom) if denom > 0 else None,
+        "wmape": wmape,
+        "wmape_percent": 100 * wmape if wmape is not None else None,
         "n": int(y.size),
     }
 

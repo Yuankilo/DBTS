@@ -159,6 +159,33 @@ def split_origins(length, history, horizon, train_end, val_end, stride=1):
     }
 
 
+def random_window_origins(length, history, horizon, *, stride, seed):
+    """Split one eligible window set by origin, without future-time guarantees."""
+    if any(isinstance(x, bool) or not isinstance(x, (int, np.integer)) or x < 1
+           for x in (length, history, horizon, stride)):
+        raise ValueError("Length, history, horizon, and stride must be positive integers.")
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or seed < 0:
+        raise ValueError("Random window split requires a nonnegative integer split_seed.")
+    candidates = np.arange(history, length - horizon + 1, stride, dtype=np.int64)
+    if len(candidates) < 2:
+        raise ValueError("Random window split requires at least two eligible windows.")
+    permutation = np.random.Generator(np.random.PCG64(seed)).permutation(candidates)
+    ntrain = 4 * len(candidates) // 5
+    return {"train": np.sort(permutation[:ntrain]), "test": np.sort(permutation[ntrain:])}
+
+
+def window_row_mask(length, origins, history, horizon):
+    """Mark each row that appears in a joint window (or a target when history=0)."""
+    origins = np.asarray(origins)
+    starts, ends = origins - history, origins + horizon
+    if history < 0 or horizon < 1 or np.any(starts < 0) or np.any(ends > length):
+        raise ValueError("Window origins out of bounds.")
+    counts = np.zeros(length + 1, dtype=np.int64)
+    np.add.at(counts, starts, 1)
+    np.add.at(counts, ends, -1)
+    return counts[:-1].cumsum() > 0
+
+
 class Windows(torch.utils.data.Dataset):
     def __init__(self, values, origins, history, horizon):
         self.values = torch.as_tensor(values, dtype=torch.float32)

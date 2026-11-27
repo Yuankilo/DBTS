@@ -64,7 +64,9 @@
     "dcl": true,
     "mask_ratio": 0.2,
     "temperature": 0.2,
-    "decoder_fusion": "paper_add"
+    "decoder_fusion": "paper_add",
+    "decoder_tdb_norm": "paper_postnorm",
+    "gate_modules_by_external_features": true
   },
   "diffusion": {
     "steps": 1000,
@@ -74,6 +76,7 @@
     "weight_mode": "paper",
     "lambda_s": 1.0,
     "objective": "paper_l2",
+    "reconstruction_reduction": "sum",
     "scenario_loss_weight": 0.1,
     "scenario_width": 32
   },
@@ -81,7 +84,7 @@
     "steps": 100,
     "batch_size": 3,
     "checkpoint_every": 50,
-    "exclude_overlapping_dcl": true,
+    "exclude_overlapping_dcl": false,
     "gradient_accumulation": 1,
     "optimizer": {
       "lr": 0.001,

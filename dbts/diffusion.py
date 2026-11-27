@@ -8,7 +8,7 @@ from .scenario import ScenarioGuidance
 
 
 class Diffusion(nn.Module):
-    """Conditional denoising diffusion wrapper implementing Eqs. (2)-(6) and (20)-(26)."""
+    """Predict clean flow, train with Eqs. (25)-(26), and sample with Eq. (6) guidance."""
 
     def __init__(
         self,
@@ -22,6 +22,7 @@ class Diffusion(nn.Module):
         objective="paper_l2",
         scenario_loss_weight=0.0,
         scenario_width=32,
+        reconstruction_reduction="mean",
     ):
         super().__init__()
         self.model = model
@@ -32,6 +33,8 @@ class Diffusion(nn.Module):
             raise ValueError("lambda_dcl > 0 requires a model with DCL enabled.")
         if objective not in ("paper_l2", "l1"):
             raise ValueError("objective must be 'paper_l2' or 'l1'.")
+        if reconstruction_reduction not in ("mean", "sum"):
+            raise ValueError("reconstruction_reduction must be 'mean' or 'sum'.")
         if not math.isfinite(scenario_loss_weight) or scenario_loss_weight < 0:
             raise ValueError("scenario_loss_weight must be finite and nonnegative.")
 
@@ -39,6 +42,7 @@ class Diffusion(nn.Module):
         self.lambda_fft = lambda_fft
         self.lambda_dcl = lambda_dcl
         self.objective = objective
+        self.reconstruction_reduction = reconstruction_reduction
         self.scenario_loss_weight = scenario_loss_weight
         self.scenario = (
             ScenarioGuidance(model.nodes, getattr(model, "dynamic_features", 0), scenario_width)
@@ -82,27 +86,35 @@ class Diffusion(nn.Module):
         return a.sqrt() * x + (1.0 - a).sqrt() * noise
 
     def loss(self, clean, dynamic=None, static=None, t=None, noise=None, origins=None):
-        """Joint training objective combining time-frequency reconstruction (Eq. 25) and DCL (Eq. 26)."""
+        """Evaluate the denoiser objective and any separate scenario fitting loss."""
         t = torch.randint(self.steps, (len(clean),), device=clean.device) if t is None else t
         noise = torch.randn_like(clean) if noise is None else noise
         pred = self.model(self.q(clean, t, noise), t, dynamic, static)
         delta = pred - clean
         spectrum = torch.fft.fft(pred, dim=1, norm="forward") - torch.fft.fft(clean, dim=1, norm="forward")
         if self.objective == "paper_l2":
-            time_loss = delta.square().mean((1, 2))
-            fft_loss = spectrum.abs().square().mean((1, 2))
+            time_error = delta.square()
+            fft_error = spectrum.abs().square()
         else:
-            time_loss = delta.abs().mean((1, 2))
-            fft_loss = (spectrum.real.abs() + spectrum.imag.abs()).mean((1, 2))
+            time_error = delta.abs()
+            fft_error = spectrum.real.abs() + spectrum.imag.abs()
+        if self.reconstruction_reduction == "sum":
+            time_loss = time_error.sum((1, 2))
+            fft_loss = fft_error.sum((1, 2))
+        else:
+            time_loss = time_error.mean((1, 2))
+            fft_loss = fft_error.mean((1, 2))
         rec = (self.weights[t] * (self.lambda_time * time_loss + self.lambda_fft * fft_loss)).mean()
         dcl = self.model.dcl_loss(clean, dynamic, static, origins) if self.lambda_dcl else clean.new_zeros(())
-        total = rec + self.lambda_dcl * dcl
+        denoiser_objective = rec + self.lambda_dcl * dcl
         terms = {
             "time": time_loss.mean().detach(),
             "fft": fft_loss.mean().detach(),
             "weighted_reconstruction": rec.detach(),
             "dcl": dcl.detach(),
+            "denoiser_objective": denoiser_objective.detach(),
         }
+        total = denoiser_objective
         if self.scenario is not None:
             scenario_loss = self.scenario.training_loss(clean, dynamic)
             total = total + self.scenario_loss_weight * scenario_loss

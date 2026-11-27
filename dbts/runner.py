@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import hashlib
 import json
 import platform
 import sys
@@ -21,8 +22,10 @@ from dbts.data import (
     asof_features,
     delayed_daily_observations,
     periodic_features,
+    random_window_origins,
     read_flow,
     split_origins,
+    window_row_mask,
 )
 from dbts.diffusion import Diffusion
 from dbts.metrics import evaluate
@@ -34,6 +37,41 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def dump(path, value):
     Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+
+
+def _iso_timestamps(times):
+    return np.asarray([ts.isoformat() for ts in times], dtype=str)
+
+
+def _window_split_metadata(times, origins, history, horizon, stride, seed):
+    train, test = origins["train"], origins["test"]
+    train_rows = window_row_mask(len(times), train, history, horizon)
+    train_targets = window_row_mask(len(times), train, 0, horizon)
+    test_rows = window_row_mask(len(times), test, history, horizon)
+    test_targets = window_row_mask(len(times), test, 0, horizon)
+    covered = np.r_[0, np.cumsum(train_rows)]
+    test_target_occurrences = covered[test + horizon] - covered[test]
+    assignment = np.r_[len(train), train, test].astype("<i8").tobytes()
+    return train_rows, {
+        "policy": "random_window_80_20",
+        "seed": seed,
+        "rng": "numpy.random.Generator(PCG64)",
+        "history": history,
+        "horizon": horizon,
+        "stride": stride,
+        "eligible_windows": len(train) + len(test),
+        "train_windows": len(train),
+        "test_windows": len(test),
+        "assignment_sha256": hashlib.sha256(assignment).hexdigest(),
+        "rows_in_train_windows": int(train_rows.sum()),
+        "shared_joint_rows": int((train_rows & test_rows).sum()),
+        "shared_target_rows": int((train_targets & test_targets).sum()),
+        "test_target_rows_in_train_windows": int((test_targets & train_rows).sum()),
+        "test_windows_with_any_target_in_train_windows": int((test_target_occurrences > 0).sum()),
+        "test_target_occurrences_in_train_windows": int(test_target_occurrences.sum()),
+        "test_target_occurrences": len(test) * horizon,
+        "chronological_holdout": False,
+    }
 
 
 def prepare(c):
@@ -58,29 +96,42 @@ def prepare(c):
             raise ValueError("Invalid observed_station_list.")
         metadata["observed_station_ids"] = observed
 
-    if "train_end" in dc:
-        train_end = int(times.searchsorted(pd.Timestamp(dc["train_end"])))
-        val_end = int(times.searchsorted(pd.Timestamp(dc["val_end"])))
-    else:
-        train_end = int(len(values) * 0.6)
-        val_end = int(len(values) * 0.8)
-
-    origins = split_origins(len(values), h, p, train_end, val_end, c.get("stride", p))
-    if "train_stride" in dc:
-        origins["train"] = split_origins(len(values), h, p, train_end, val_end, dc["train_stride"])["train"]
-    if any(len(x) == 0 for x in origins.values()):
-        raise ValueError("One or more dataset splits contain zero windows.")
-
-    scaler = Scaler.fit(values[:train_end], dc.get("scaling", "neg1_pos1"))
-    normalized = scaler.transform(values).astype(np.float32)
+    policy = dc.get("split_policy", "chronological")
+    if policy not in ("chronological", "random_window_80_20"):
+        raise ValueError("split_policy must be 'chronological' or 'random_window_80_20'.")
+    random_split = policy == "random_window_80_20"
     metadata.update(
         rows=len(values),
         stations=stations,
         time_start=str(times[0]),
         time_end=str(times[-1]),
-        train_end_exclusive=str(times[train_end]),
-        val_end_exclusive=str(times[val_end]),
     )
+    if random_split:
+        if "stride" not in c:
+            raise ValueError("Random window split requires an explicit common stride.")
+        if any(key in dc for key in ("train_end", "val_end", "train_stride")):
+            raise ValueError("Random window split cannot use train_end, val_end, or train_stride.")
+        stride, split_seed = c["stride"], dc.get("split_seed")
+        origins = random_window_origins(len(values), h, p, stride=stride, seed=split_seed)
+        train_rows, metadata["split"] = _window_split_metadata(times, origins, h, p, stride, split_seed)
+        train_values = values[train_rows]
+    else:
+        if "train_end" in dc:
+            train_end = int(times.searchsorted(pd.Timestamp(dc["train_end"])))
+            val_end = int(times.searchsorted(pd.Timestamp(dc["val_end"])))
+        else:
+            train_end = int(len(values) * 0.6)
+            val_end = int(len(values) * 0.8)
+        origins = split_origins(len(values), h, p, train_end, val_end, c.get("stride", p))
+        if "train_stride" in dc:
+            origins["train"] = split_origins(len(values), h, p, train_end, val_end, dc["train_stride"])["train"]
+        if any(len(x) == 0 for x in origins.values()):
+            raise ValueError("One or more dataset splits contain zero windows.")
+        train_values = values[:train_end]
+        metadata.update(train_end_exclusive=str(times[train_end]), val_end_exclusive=str(times[val_end]))
+
+    scaler = Scaler.fit(train_values, dc.get("scaling", "neg1_pos1"))
+    normalized = scaler.transform(values).astype(np.float32)
 
     dyn_tables, fixed_tables, observation_tables = [], [], []
     static = None
@@ -90,10 +141,12 @@ def prepare(c):
             continue
         path = (ROOT / block["path"]).resolve()
         table = pd.read_csv(path)
-        cutoff = times[train_end - 1]
-        fit = table[(pd.to_datetime(table.valid_time) < times[train_end]) & (pd.to_datetime(table.available_at) <= cutoff)]
-        fit = fit.sort_values("available_at").drop_duplicates("valid_time", keep="last")
-        fs = Scaler.fit(fit[block["columns"]].to_numpy(dtype=np.float32))
+        fs = None
+        if not random_split:
+            cutoff = times[train_end - 1]
+            fit = table[(pd.to_datetime(table.valid_time) < times[train_end]) & (pd.to_datetime(table.available_at) <= cutoff)]
+            fit = fit.sort_values("available_at").drop_duplicates("valid_time", keep="last")
+            fs = Scaler.fit(fit[block["columns"]].to_numpy(dtype=np.float32))
         dyn_tables.append((table, block["columns"], fs))
 
     for name, block in dc.get("static_blocks", {}).items():
@@ -104,7 +157,8 @@ def prepare(c):
         if block.get("availability") == "fixed":
             s = align_fixed_static(table[["station_id"] + block["columns"]], stations)
         else:
-            s = align_static(table[["station_id", "available_at"] + block["columns"]], stations, times[origins["train"][0] - 1])
+            first_origin = min(x[0] for x in origins.values()) if random_split else origins["train"][0]
+            s = align_static(table[["station_id", "available_at"] + block["columns"]], stations, times[first_origin - 1])
         fs = Scaler.fit(s)
         s = fs.transform(s).astype(np.float32)
         static = s if static is None else np.concatenate([static, s], axis=1)
@@ -115,9 +169,14 @@ def prepare(c):
         path = (ROOT / block["path"]).resolve()
         table = pd.read_csv(path)
         schedule_interval = block.get("interval_minutes", 30)
-        values_fixed = periodic_features(table, times, block["columns"], block["anchor_minutes"], schedule_interval)
-        fs = Scaler.fit(values_fixed[:train_end])
-        fixed_tables.append(fs.transform(values_fixed).astype(np.float32))
+        columns = block.get("columns", [column for column in table.columns if column != "slot"])
+        if not columns:
+            raise ValueError(f"Periodic timetable '{name}' must have at least one feature column.")
+        values_fixed = periodic_features(table, times, columns, block["anchor_minutes"], schedule_interval)
+        if not random_split:
+            fs = Scaler.fit(values_fixed[:train_end])
+            values_fixed = fs.transform(values_fixed).astype(np.float32)
+        fixed_tables.append(values_fixed)
 
     for name, block in dc.get("daily_observation_blocks", {}).items():
         if not block.get("enabled", True):
@@ -125,10 +184,15 @@ def prepare(c):
         path = (ROOT / block["path"]).resolve()
         table = pd.read_csv(path)
         delay = block["delay_hours"]
-        available = pd.to_datetime(table.observed_day) + pd.Timedelta(days=1) + pd.Timedelta(hours=delay)
-        fit = table.loc[available <= times[train_end - 1], block["columns"]].to_numpy(dtype=np.float32)
-        fs = Scaler.fit(fit)
+        fs = None
+        if not random_split:
+            available = pd.to_datetime(table.observed_day) + pd.Timedelta(days=1) + pd.Timedelta(hours=delay)
+            fit = table.loc[available <= times[train_end - 1], block["columns"]].to_numpy(dtype=np.float32)
+            fs = Scaler.fit(fit)
         observation_tables.append((table, block["columns"], delay, fs))
+
+    def scale_if_fitted(fs, arr):
+        return arr if fs is None else fs.transform(arr)
 
     def dynamic_for(os_):
         if not dyn_tables and not fixed_tables and not observation_tables:
@@ -136,10 +200,10 @@ def prepare(c):
         return np.stack(
             [
                 np.concatenate(
-                    [fs.transform(asof_features(table, times[o - h : o + p], times[o - 1], cols)) for table, cols, fs in dyn_tables]
+                    [scale_if_fitted(fs, asof_features(table, times[o - h : o + p], times[o - 1], cols)) for table, cols, fs in dyn_tables]
                     + [v[o - h : o + p] for v in fixed_tables]
                     + [
-                        fs.transform(delayed_daily_observations(table, times[o - h : o + p], times[o - 1], cols, delay))
+                        scale_if_fitted(fs, delayed_daily_observations(table, times[o - h : o + p], times[o - 1], cols, delay))
                         for table, cols, delay, fs in observation_tables
                     ],
                     axis=-1,
@@ -151,8 +215,16 @@ def prepare(c):
     dynamic = {key: dynamic_for(os_) for key, os_ in origins.items()}
     metadata["normalization"] = {
         "kind": "train_minmax_" + scaler.mode,
-        "observed_train_range": np.ptp(values[:train_end], axis=0).tolist(),
+        "observed_train_range": np.ptp(train_values, axis=0).tolist(),
     }
+    if random_split:
+        metadata["normalization"]["flow_fit"] = "union_of_training_history_and_target_rows"
+        if dynamic["train"] is not None:
+            train_dynamic = dynamic["train"]
+            fs = Scaler.fit(train_dynamic.reshape(-1, train_dynamic.shape[-1]))
+            for key in dynamic:
+                dynamic[key] = fs.transform(dynamic[key]).astype(np.float32, copy=False)
+            metadata["normalization"]["dynamic_fit"] = "forecast_origin_available_training_window_features"
     return times, stations, values, normalized, adj, origins, scaler, dynamic, static, metadata
 
 
@@ -201,7 +273,10 @@ def sample_split(model, normalized, values, os_, scaler, dynamic, static, c, dev
 def run(config, out, resume=False):
     c = json.loads(Path(config).read_text(encoding="utf-8"))
     out = Path(out)
-    evaluation_splits = c.get("evaluation", {}).get("splits", ["val", "test"])
+    random_split = c["data"].get("split_policy") == "random_window_80_20"
+    evaluation_splits = c.get("evaluation", {}).get("splits", ["test"] if random_split else ["val", "test"])
+    if random_split and evaluation_splits != ["test"]:
+        raise ValueError("Random window split evaluates 'test' only; no validation partition is defined.")
     if out.exists() and not resume:
         raise ValueError(f"Output directory already exists: {out}")
 
@@ -233,7 +308,15 @@ def run(config, out, resume=False):
                 "device": str(device),
             },
         )
-        np.savez_compressed(out / "split.npz", **origins, timestamps=times.astype(str).to_numpy(dtype=str), stations=np.array(stations))
+        origin_dates = {}
+        if random_split:
+            for key, os_ in origins.items():
+                origin_dates[f"{key}_target_start"] = _iso_timestamps(times[os_])
+                origin_dates[f"{key}_observed_cutoff"] = _iso_timestamps(times[os_ - 1])
+        np.savez_compressed(
+            out / "split.npz", **origins, timestamps=times.astype(str).to_numpy(dtype=str),
+            stations=np.array(stations), **origin_dates,
+        )
 
     h, p = c["history"], c["horizon"]
     tc = c["training"]
@@ -266,7 +349,7 @@ def run(config, out, resume=False):
         trainer.save(out / "last.pt", meta)
 
     training_seconds = time.perf_counter() - start
-    train_range = np.ptp(values[: int(times.searchsorted(pd.Timestamp(metadata["train_end_exclusive"])))], axis=0)
+    train_range = np.asarray(metadata["normalization"]["observed_train_range"], dtype=values.dtype)
     results = {}
     for split in evaluation_splits:
         count = c["evaluation"].get("max_origins")
@@ -278,6 +361,10 @@ def run(config, out, resume=False):
             selected = metadata["observed_station_ids"]
             ids = [stations.index(n) for n in selected]
             dump(out / f"{split}_observed_metrics.json", evaluate(y[..., ids], samples[..., ids], selected, train_range[ids]))
+        origin_dates = {}
+        if random_split:
+            origin_dates["target_start"] = _iso_timestamps(times[os_])
+            origin_dates["observed_cutoff"] = _iso_timestamps(times[os_ - 1])
         np.savez_compressed(
             out / f"{split}_predictions.npz",
             truth=y,
@@ -285,6 +372,7 @@ def run(config, out, resume=False):
             point=samples.mean(0),
             origins=os_,
             stations=np.array(stations),
+            **origin_dates,
         )
         dump(out / f"{split}_metrics.json", metrics)
         dump(out / f"{split}_cost.json", cost)

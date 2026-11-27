@@ -75,6 +75,7 @@ class DBTS(nn.Module):
         graph_residual_scale=None,
         gate_modules_by_external_features=False,
         decoder_fusion="paper_add",
+        decoder_tdb_norm="legacy",
     ):
         super().__init__()
         if placement not in ("encoder", "decoder", "both"):
@@ -87,6 +88,8 @@ class DBTS(nn.Module):
             raise ValueError("graph_residual_scale must lie in [0, 1].")
         if decoder_fusion not in ("paper_add", "concat"):
             raise ValueError("decoder_fusion must be 'paper_add' or 'concat'.")
+        if decoder_tdb_norm not in ("legacy", "paper_postnorm"):
+            raise ValueError("decoder_tdb_norm must be 'legacy' or 'paper_postnorm'.")
 
         self.nodes = nodes
         self.length = length
@@ -102,6 +105,7 @@ class DBTS(nn.Module):
         self.gate_modules_by_external_features = gate_modules_by_external_features
         self.graph_residual_scale = graph_residual_scale
         self.decoder_fusion = decoder_fusion
+        self.decoder_tdb_norm = decoder_tdb_norm
 
         self.core = Transformer(
             n_feat=nodes,
@@ -115,6 +119,8 @@ class DBTS(nn.Module):
             conv_params=(1, 0),
             max_len=length,
         )
+        if decoder_tdb_norm == "paper_postnorm":
+            self.temporal_post_norm = nn.ModuleList(nn.LayerNorm(width) for _ in self.core.decoder.blocks)
         self.dynamic = nn.Linear(dynamic_features, width, bias=False) if dynamic_features else None
         self.static = nn.Linear(nodes * static_features, width, bias=False) if static_features else None
 
@@ -198,7 +204,7 @@ class DBTS(nn.Module):
         trend = torch.zeros_like(x)
         season = torch.zeros_like(z)
 
-        for block in self.core.decoder.blocks:
+        for block_index, block in enumerate(self.core.decoder.blocks):
             use_spatial = active["sdb"] and self.placement in ("decoder", "both")
             spatial = None
             if use_spatial and self.decoder_fusion == "paper_add":
@@ -206,6 +212,8 @@ class DBTS(nn.Module):
             if active["tdb"]:
                 a, _ = block.attn1(block.ln1(z, t))
                 z = z + a
+                if self.decoder_tdb_norm == "paper_postnorm":
+                    z = self.temporal_post_norm[block_index](z)
                 a, _ = block.attn2(block.ln1_1(z, t), enc)
                 z = z + a
             else:
